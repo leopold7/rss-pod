@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	edgetts "github.com/foresturquhart/edge-tts"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/leopold7/edge-tts-go"
 	"github.com/riverqueue/river"
 
 	"github.com/synrise25/rss-pod/internal/config"

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	edgetts "github.com/foresturquhart/edge-tts"
+	edgetts "github.com/leopold7/edge-tts-go"
 )
 
 // edgeHandshakeError mirrors the error text that reaches callers: the client
@@ -17,6 +17,16 @@ func edgeHandshakeError() error {
 	return fmt.Errorf("%w: %v", edgetts.ErrWebSocket, errors.New("websocket: bad handshake"))
 }
 
+// edgeTypedHandshakeError is what the client library returns when the server
+// answers the upgrade with an HTTP status.
+func edgeTypedHandshakeError() error {
+	return &edgetts.HandshakeError{
+		StatusCode: 403,
+		Detail:     "dns api.msedgeservices.com",
+		Err:        errors.New("websocket: bad handshake"),
+	}
+}
+
 func TestIsEdgeHandshakeFailure(t *testing.T) {
 	tests := []struct {
 		name string
@@ -24,6 +34,7 @@ func TestIsEdgeHandshakeFailure(t *testing.T) {
 		want bool
 	}{
 		{"handshake rejection", edgeHandshakeError(), true},
+		{"typed handshake rejection", edgeTypedHandshakeError(), true},
 		{"websocket read failure", fmt.Errorf("%w: %v", edgetts.ErrWebSocket, errors.New("read: connection reset by peer")), false},
 		{"bad handshake without sentinel", errors.New("websocket: bad handshake"), false},
 		{"no error", nil, false},

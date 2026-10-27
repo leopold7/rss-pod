@@ -3,10 +3,10 @@ module github.com/synrise25/rss-pod
 go 1.26.2
 
 require (
-	github.com/foresturquhart/edge-tts v1.0.1
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/joho/godotenv v1.5.1
+	github.com/leopold7/edge-tts-go v0.1.5
 	github.com/minio/minio-go/v7 v7.3.0
 	github.com/mmcdole/gofeed v1.4.1
 	github.com/riverqueue/river v0.44.0
@@ -48,9 +48,3 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
 )
-
-// Microsoft migrated Edge Read Aloud TTS to the v2 endpoint and the legacy v1
-// host now rejects WebSocket handshakes with 403 in an increasing number of
-// regions. Upstream has no released fix, so third_party/edge-tts is a local
-// copy of v1.0.1 patched to use the v2 endpoint (see its constants.go).
-replace github.com/foresturquhart/edge-tts => ./third_party/edge-tts

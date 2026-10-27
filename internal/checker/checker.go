@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	edgetts "github.com/foresturquhart/edge-tts"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/leopold7/edge-tts-go"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/mmcdole/gofeed"

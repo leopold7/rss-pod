@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	edgetts "github.com/foresturquhart/edge-tts"
+	edgetts "github.com/leopold7/edge-tts-go"
 )
 
 // Edge TTS rejects a WebSocket handshake with HTTP 403 while Microsoft's
@@ -25,11 +25,15 @@ var edgeHandshakeBaseDelay = time.Second
 // IsEdgeHandshakeFailure reports whether err is an Edge TTS WebSocket handshake
 // rejection.
 //
-// The edge-tts client wraps gorilla/websocket errors with %v, so neither the
-// underlying websocket.ErrBadHandshake nor the HTTP status code survive
-// wrapping: only the sentinel and the message text can be matched. Do not
-// replace this with an errors.Is(websocket.ErrBadHandshake) check.
+// The edge-tts client reports a refused upgrade as *edgetts.HandshakeError,
+// which unwraps to edgetts.ErrWebSocket. The message-text fallback keeps
+// wrapped and re-wrapped variants recognizable, and still covers an error that
+// reached this package as a plain ErrWebSocket.
 func IsEdgeHandshakeFailure(err error) bool {
+	var handshakeErr *edgetts.HandshakeError
+	if errors.As(err, &handshakeErr) {
+		return true
+	}
 	return errors.Is(err, edgetts.ErrWebSocket) && strings.Contains(err.Error(), "bad handshake")
 }
 
