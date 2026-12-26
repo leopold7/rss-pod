@@ -370,7 +370,8 @@ whitelist and the blacklist together.
 
 When a source resolves content and before the script is generated, rss-pod can
 ask DeepSeek to search the web for background on the article's topic and store a
-sourced summary as supplementary prompt material. Mark the LLM service that
+concise supplementary analysis as prompt material; cited sources are recorded
+separately with the result. Mark the LLM service that
 supports DeepSeek's server-side web search tool with `web_search: true`; the
 stage is enabled by default and can be disabled globally under
 `defaults.topic_research.enabled` or per source under

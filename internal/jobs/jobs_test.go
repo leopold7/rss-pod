@@ -1191,14 +1191,6 @@ func TestTopicResearchHelpers(t *testing.T) {
 	if len(sources) != 2 || sources[0].URL != "https://example.com/a" || sources[0].Title != "来源 A" || sources[1].Title != "https://example.com/b" {
 		t.Fatalf("collectResearchSources() = %#v", sources)
 	}
-	withRefs := appendResearchReferences("总结正文", sources)
-	if !strings.Contains(withRefs, "## 参考链接") || !strings.Contains(withRefs, "[来源 A](https://example.com/a)") {
-		t.Fatalf("appendResearchReferences() = %q", withRefs)
-	}
-	single := []topicResearchSource{{Title: "A", URL: "https://example.com/a"}}
-	if got := appendResearchReferences("正文 https://example.com/a", single); got != "正文 https://example.com/a" {
-		t.Fatalf("appendResearchReferences() duplicated an existing link: %q", got)
-	}
 	limited := limitRunes(strings.Repeat("字", 20), 10)
 	if got := utf8.RuneCountInString(limited); got != 10 {
 		t.Fatalf("limitRunes() rune count = %d, want 10 (%q)", got, limited)
@@ -1258,8 +1250,31 @@ func TestCallTopicResearchLLM(t *testing.T) {
 	if result.FinishReason != "stop" || result.SearchCalls != 1 || len(result.Sources) != 1 {
 		t.Fatalf("callTopicResearchLLM() result = %#v", result)
 	}
-	if !strings.Contains(result.Content, "总结正文") || !strings.Contains(result.Content, "https://example.com/a") {
+	if !strings.Contains(result.Content, "总结正文") {
 		t.Fatalf("callTopicResearchLLM() content = %q", result.Content)
+	}
+	if strings.Contains(result.Content, "## 参考链接") || strings.Contains(result.Content, "https://example.com/a") {
+		t.Fatalf("callTopicResearchLLM() content = %q, want no appended reference links", result.Content)
+	}
+	messages, _ := requestBody["messages"].([]any)
+	if len(messages) != 2 {
+		t.Fatalf("request messages = %#v", requestBody["messages"])
+	}
+	systemMessage, _ := messages[0].(map[string]any)
+	userMessage, _ := messages[1].(map[string]any)
+	system, _ := systemMessage["content"].(string)
+	user, _ := userMessage["content"].(string)
+	if !strings.Contains(system, "联网搜索") || !strings.Contains(system, "忽略") {
+		t.Fatalf("system prompt = %q, want web search and untrusted-data instructions", system)
+	}
+	if !strings.Contains(system, "300-600") || !strings.Contains(system, "不要输出参考链接") {
+		t.Fatalf("system prompt = %q, want concise analysis instructions without links", system)
+	}
+	if !strings.Contains(user, "简短的主题补充分析") || !strings.Contains(user, "节选") {
+		t.Fatalf("user prompt = %q, want concise analysis request and excerpt", user)
+	}
+	if got, ok := requestBody["max_tokens"].(float64); !ok || int(got) != topicResearchMaxTokens {
+		t.Fatalf("request max_tokens = %#v, want %d", requestBody["max_tokens"], topicResearchMaxTokens)
 	}
 	tools, _ := requestBody["tools"].([]any)
 	if len(tools) != 1 {
@@ -1274,6 +1289,41 @@ func TestCallTopicResearchLLM(t *testing.T) {
 		t.Fatalf("request thinking = %#v", requestBody["thinking"])
 	}
 }
+func TestCallTopicResearchLLMLimitsSummaryLength(t *testing.T) {
+	long := strings.Repeat("长", topicResearchMaxSummaryRunes+200)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"content": long,
+					"annotations": []map[string]any{{
+						"type":         "url_citation",
+						"url_citation": map[string]string{"url": "https://example.com/a", "title": "来源 A"},
+					}},
+				},
+			}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	service := config.LLMService{BaseURL: server.URL, APIKey: "secret", Model: "deepseek-flash", Timeout: "5s"}
+	result, _, err := callTopicResearchLLM(context.Background(), service, "节选")
+	if err != nil {
+		t.Fatalf("callTopicResearchLLM() error = %v", err)
+	}
+	if got := utf8.RuneCountInString(result.Content); got > topicResearchMaxSummaryRunes {
+		t.Fatalf("content runes = %d, want <= %d", got, topicResearchMaxSummaryRunes)
+	}
+	if !strings.HasSuffix(result.Content, "…") {
+		t.Fatalf("content = %q, want truncation ellipsis", result.Content)
+	}
+	if len(result.Sources) != 1 {
+		t.Fatalf("sources = %#v, want citations preserved separately", result.Sources)
+	}
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {
