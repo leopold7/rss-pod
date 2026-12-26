@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestLoadCurrentConfig(t *testing.T) {
@@ -277,7 +278,7 @@ func TestValidateSourceFilter(t *testing.T) {
 		{
 			name:    "unknown rule type",
 			filter:  "    filter:\n      blacklist:\n        - {type: link, regex: \"caixin\"}",
-			wantErr: `source test filter: blacklist[0].type must be "title", got "link"`,
+			wantErr: `source test filter: blacklist[0].type must be "title" or "length", got "link"`,
 		},
 		{
 			name:    "missing rule type",
@@ -298,6 +299,35 @@ func TestValidateSourceFilter(t *testing.T) {
 			name:    "invalid regex reports its rule",
 			filter:  "    filter:\n      whitelist:\n        - {type: title, regex: \"ok\"}\n        - {type: title, regex: \"[unclosed\"}",
 			wantErr: "whitelist[1].regex",
+		},
+		{
+			name:   "valid length rules",
+			filter: "    filter:\n      whitelist:\n        - {type: length, min: 100}\n        - {type: LENGTH, min: 10, max: 20}",
+		},
+		{
+			name:    "length rule without bounds",
+			filter:  "    filter:\n      whitelist:\n        - {type: length}",
+			wantErr: "whitelist[0] must set min or max",
+		},
+		{
+			name:    "length rule with negative min",
+			filter:  "    filter:\n      whitelist:\n        - {type: length, min: -1}",
+			wantErr: "whitelist[0].min must not be negative",
+		},
+		{
+			name:    "length rule with negative max",
+			filter:  "    filter:\n      whitelist:\n        - {type: length, max: -1}",
+			wantErr: "whitelist[0].max must not be negative",
+		},
+		{
+			name:    "length rule with regex",
+			filter:  "    filter:\n      whitelist:\n        - {type: length, min: 10, regex: \"foo\"}",
+			wantErr: "whitelist[0].regex is supported only by",
+		},
+		{
+			name:    "title rule with bounds",
+			filter:  "    filter:\n      whitelist:\n        - {type: title, regex: \"ok\", min: 10}",
+			wantErr: "whitelist[0].min and max are supported only by",
 		},
 	}
 	for _, test := range tests {
@@ -1429,7 +1459,7 @@ runtime:
     public_media_base_url: http://localhost:9000/media
 services:
   content: {jina: {base_url: https://r.jina.ai}}
-  llm: {one: {type: openai_compatible, base_url: http://localhost:8000/v1, api_key: key, model: model, proxy: "", timeout: 1s}}
+  llm: {one: {type: openai_compatible, base_url: http://localhost:8000/v1, api_key: key, model: model, proxy: "", timeout: 1s, web_search: true}}
   tts: {edge: {proxy: "", connect_timeout: 1s, receive_timeout: 2s}}
 dialogue_profiles:
   default:
@@ -1584,4 +1614,97 @@ func TestMediaHostsFromEnvironment(t *testing.T) {
 			t.Fatal("Load() accepted a pair that resolved to empty strings")
 		}
 	})
+}
+
+func TestSourceFilterLengthSemantics(t *testing.T) {
+	min, max := 100, 200
+	whitelist, err := (&SourceFilterConfig{Whitelist: []FilterRuleConfig{{Type: FilterRuleTypeLength, Min: &min, Max: &max}}}).Compile()
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	for _, tc := range []struct {
+		runes int
+		want  bool
+	}{
+		{0, false},
+		{100, false},
+		{101, true},
+		{200, true},
+		{201, false},
+	} {
+		content := strings.Repeat("字", tc.runes)
+		if got := whitelist.Accept(FilterItem{Title: "标题", Content: content}); got != tc.want {
+			t.Errorf("Accept(%d runes) = %v, want %v", utf8.RuneCountInString(content), got, tc.want)
+		}
+	}
+
+	maxOnly := 100
+	blacklist, err := (&SourceFilterConfig{Blacklist: []FilterRuleConfig{{Type: FilterRuleTypeLength, Max: &maxOnly}}}).Compile()
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	for _, tc := range []struct {
+		runes int
+		want  bool
+	}{
+		{100, false},
+		{101, true},
+	} {
+		content := strings.Repeat("字", tc.runes)
+		if got := blacklist.Accept(FilterItem{Title: "标题", Content: content}); got != tc.want {
+			t.Errorf("blacklist Accept(%d runes) = %v, want %v", tc.runes, got, tc.want)
+		}
+	}
+}
+
+func TestTopicResearchConfig(t *testing.T) {
+	load := func(t *testing.T, data string) *Config {
+		t.Helper()
+		cfg, err := Load(writeConfig(t, data))
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		return cfg
+	}
+
+	cfg := load(t, minimalConfig)
+	source, ok := cfg.Source("test")
+	if !ok {
+		t.Fatal("test source not found")
+	}
+	if !cfg.TopicResearchEnabled(source) {
+		t.Fatal("topic research should be enabled by default")
+	}
+	if got := cfg.EffectiveWebSearchLLM(source); len(got) != 1 || got[0] != "one" {
+		t.Fatalf("EffectiveWebSearchLLM() = %v, want [one]", got)
+	}
+
+	disabled := strings.Replace(minimalConfig, "  content: {type: rss-item}", "  content: {type: rss-item}\n  topic_research: {enabled: false}", 1)
+	cfg = load(t, disabled)
+	source, _ = cfg.Source("test")
+	if cfg.TopicResearchEnabled(source) {
+		t.Fatal("defaults.topic_research.enabled=false was ignored")
+	}
+
+	reenabled := strings.Replace(disabled, "    feed: {url: http://localhost/feed.xml}", "    feed: {url: http://localhost/feed.xml}\n    topic_research: {enabled: true}", 1)
+	cfg = load(t, reenabled)
+	source, _ = cfg.Source("test")
+	if !cfg.TopicResearchEnabled(source) {
+		t.Fatal("source topic_research.enabled=true did not override the default")
+	}
+
+	sourceDisabled := strings.Replace(minimalConfig, "    feed: {url: http://localhost/feed.xml}", "    feed: {url: http://localhost/feed.xml}\n    topic_research: {enabled: false}", 1)
+	cfg = load(t, sourceDisabled)
+	source, _ = cfg.Source("test")
+	if cfg.TopicResearchEnabled(source) {
+		t.Fatal("source topic_research.enabled=false was ignored")
+	}
+
+	noSearch := strings.Replace(minimalConfig, ", web_search: true", "", 1)
+	if noSearch == minimalConfig {
+		t.Fatal("test fixture does not contain web_search")
+	}
+	if _, err := Load(writeConfig(t, noSearch)); err == nil || !strings.Contains(err.Error(), "web_search: true") {
+		t.Fatalf("Load() error = %v, want web_search validation error", err)
+	}
 }

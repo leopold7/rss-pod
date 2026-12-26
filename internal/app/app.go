@@ -143,6 +143,7 @@ func newRiverClient(cfg *config.Config, pool *pgxpool.Pool, queueNames []string)
 	pollSourceWorker := &jobs.PollSourceWorker{Pool: pool, Config: cfg}
 	pollSubscriptionWorker := &jobs.PollSubscriptionWorker{Pool: pool, Config: cfg}
 	resolveContentWorker := &jobs.ResolveContentWorker{Pool: pool, Config: cfg}
+	topicResearchWorker := &jobs.TopicResearchWorker{Pool: pool, Config: cfg}
 	generateScriptWorker := &jobs.GenerateScriptWorker{Pool: pool, Config: cfg}
 	generateTTSWorker := &jobs.GenerateTTSWorker{Pool: pool, Config: cfg, Storage: storageClient}
 	composeEpisodeWorker := &jobs.ComposeEpisodeWorker{Pool: pool, Storage: storageClient}
@@ -151,6 +152,7 @@ func newRiverClient(cfg *config.Config, pool *pgxpool.Pool, queueNames []string)
 	river.AddWorker(workers, pollSourceWorker)
 	river.AddWorker(workers, pollSubscriptionWorker)
 	river.AddWorker(workers, resolveContentWorker)
+	river.AddWorker(workers, topicResearchWorker)
 	river.AddWorker(workers, generateScriptWorker)
 	river.AddWorker(workers, generateTTSWorker)
 	river.AddWorker(workers, composeEpisodeWorker)
@@ -190,6 +192,7 @@ func newRiverClient(cfg *config.Config, pool *pgxpool.Pool, queueNames []string)
 	scheduleSourcesWorker.River = client
 	pollSourceWorker.River = client
 	resolveContentWorker.River = client
+	topicResearchWorker.River = client
 	generateScriptWorker.River = client
 	generateTTSWorker.River = client
 	return client, nil

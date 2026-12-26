@@ -28,7 +28,9 @@ Compared with the upstream project, this fork adds the following features:
   the episodes saved for later, or the bookmarked ones
 - **Player**: marquee title, plus a collapsible drawer
 - **Article filter**: whitelist or blacklist the articles of a source by title
-  regular expression
+  regular expression or body length
+- **Topic research**: optionally run DeepSeek web search after content resolution
+  and enrich the script prompt with a sourced topic summary
 - **CLI**: additional delete and retry commands
 - **Android app**: the player packaged as an APK, with a notification and lock
   screen transport that keeps playing with the screen off
@@ -196,7 +198,7 @@ python3 -c 'import base64, secrets; print(base64.b32encode(secrets.token_bytes(2
 
 Add the same secret manually to your authenticator, using time-based **SHA-1,
 six digits and 30 seconds**. This is TOTP single-factor login, not a password plus
-a second factor. Sessions last 30 minutes and use HttpOnly, SameSite cookies
+a second factor. Sessions last 30 days and use HttpOnly, SameSite cookies
 with Secure enabled on HTTPS. Write operations check the origin and a CSRF token.
 Each secret permits up to five login attempts per minute; successful codes
 cannot be reused. Rate limits, replay protection and sessions are stored in
@@ -315,11 +317,15 @@ three days, waiting entries older than that are started with
 
 A source can pick the articles it wants out of a feed that carries more. Under
 `filter`, declare either a `whitelist` or a `blacklist`, never both, because
-validation rejects a source that declares rules in the two at once. Every rule
-names the field it reads, which is only `title` today, and a regular expression
-for it. An item matching at least one rule counts as a match, and the pattern is
-unanchored, so `财新|独家` matches every title that contains either word: a
-whitelist keeps the matching items, a blacklist drops them.
+validation rejects a source that declares rules in the two at once. An item
+matching at least one rule counts as a match: a whitelist keeps the matching
+items, a blacklist drops them. Two rule types are available:
+
+- `title`: `regex` is matched unanchored against the title, so `财新|独家`
+  matches every title that contains either word.
+- `length`: compares the rune count of the article body (the item's `content`,
+  falling back to `description`, with HTML markup removed) against `min`
+  (strictly greater) and `max` (at most).
 
 ```yaml
 sources:
@@ -341,12 +347,52 @@ sources:
           regex: "人事观察"
 ```
 
+Length rule example:
+
+```yaml
+sources:
+  - id: caixinwang
+    filter:
+      whitelist:
+        - type: length
+          min: 100
+          max: 5000
+```
+
 A source without a `filter`, and a filter whose declared list carries no rules,
 processes every item the feed returns, so filtering stays opt-in. The filter
 runs before the per-run limit `max_feed_items_per_run`, so that budget is spent
 on the articles the source wants only. `check` reports an unsupported rule type,
-a regular expression that does not compile, and a source that uses the whitelist
-and the blacklist together.
+an invalid regular expression or length bound, and a source that uses the
+whitelist and the blacklist together.
+
+### Topic research
+
+When a source resolves content and before the script is generated, rss-pod can
+ask DeepSeek to search the web for background on the article's topic and store a
+sourced summary as supplementary prompt material. Mark the LLM service that
+supports DeepSeek's server-side web search tool with `web_search: true`; the
+stage is enabled by default and can be disabled globally under
+`defaults.topic_research.enabled` or per source under
+`topic_research.enabled`. At least one effective LLM service of every enabled
+source must set `web_search: true` when topic research is enabled. The search
+result is stored per episode and reused, so retrying a failed script does not
+search again.
+
+```yaml
+services:
+  llm:
+    deepseek:
+      # ...
+      web_search: true
+defaults:
+  topic_research:
+    enabled: true
+sources:
+  - id: caixinwang
+    topic_research:
+      enabled: false
+```
 
 ### Source badges
 

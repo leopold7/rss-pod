@@ -73,7 +73,7 @@ func RetryFailedEpisodes(
 
 	retried := make([]jobs.RetriedEpisode, 0, len(episodeIDs))
 	for _, episodeID := range episodeIDs {
-		result, err := retryEpisode(ctx, pool, client, episodeID)
+		result, err := retryEpisode(ctx, pool, client, cfg, episodeID)
 		if errors.Is(err, jobs.ErrEpisodeNotFailed) {
 			// Already re-queued by a concurrent operation; nothing to do.
 			continue
@@ -86,13 +86,13 @@ func RetryFailedEpisodes(
 	return retried, nil
 }
 
-func retryEpisode(ctx context.Context, pool *pgxpool.Pool, client *river.Client[pgx.Tx], episodeID uuid.UUID) (jobs.RetriedEpisode, error) {
+func retryEpisode(ctx context.Context, pool *pgxpool.Pool, client *river.Client[pgx.Tx], cfg *config.Config, episodeID uuid.UUID) (jobs.RetriedEpisode, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return jobs.RetriedEpisode{}, fmt.Errorf("begin retry transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	result, err := jobs.RetryEpisodeLocked(ctx, tx, client, episodeID)
+	result, err := jobs.RetryEpisodeLocked(ctx, tx, client, cfg, episodeID)
 	if err != nil {
 		return jobs.RetriedEpisode{}, err
 	}

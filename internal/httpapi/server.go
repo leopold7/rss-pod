@@ -365,7 +365,7 @@ func (s *Server) retryEpisode(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	result, err := jobs.RetryEpisodeLocked(r.Context(), tx, s.river, id)
+	result, err := jobs.RetryEpisodeLocked(r.Context(), tx, s.river, s.config, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "episode not found")
 		return

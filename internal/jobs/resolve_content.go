@@ -106,6 +106,9 @@ func (w *ResolveContentWorker) resolve(ctx context.Context, episodeID string) er
 	if _, err := tx.Exec(ctx, `DELETE FROM documents WHERE episode_id = $1`, episodeID); err != nil {
 		return fmt.Errorf("clear documents: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM episode_topic_research WHERE episode_id = $1`, episodeID); err != nil {
+		return fmt.Errorf("clear topic research: %w", err)
+	}
 	for position, document := range documents {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO documents (episode_id, position, title, source_url, content)
@@ -114,13 +117,24 @@ func (w *ResolveContentWorker) resolve(ctx context.Context, episodeID string) er
 			return fmt.Errorf("store document: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE episodes SET status = 'content_ready', error = '', updated_at = now() WHERE id = $1
-	`, episodeID); err != nil {
-		return fmt.Errorf("mark content ready: %w", err)
-	}
-	if _, err := w.River.InsertTx(ctx, tx, GenerateScriptArgs{EpisodeID: episodeID}, nil); err != nil {
-		return fmt.Errorf("enqueue script generation: %w", err)
+	if w.Config.TopicResearchEnabled(source) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE episodes SET status = 'resolving_content', error = '', updated_at = now() WHERE id = $1
+		`, episodeID); err != nil {
+			return fmt.Errorf("mark topic research pending: %w", err)
+		}
+		if _, err := w.River.InsertTx(ctx, tx, TopicResearchArgs{EpisodeID: episodeID}, nil); err != nil {
+			return fmt.Errorf("enqueue topic research: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			UPDATE episodes SET status = 'content_ready', error = '', updated_at = now() WHERE id = $1
+		`, episodeID); err != nil {
+			return fmt.Errorf("mark content ready: %w", err)
+		}
+		if _, err := w.River.InsertTx(ctx, tx, GenerateScriptArgs{EpisodeID: episodeID}, nil); err != nil {
+			return fmt.Errorf("enqueue script generation: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit content: %w", err)

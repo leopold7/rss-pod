@@ -25,7 +25,7 @@ import (
 )
 
 const adminCookie = "rss_pod_admin"
-const adminSessionTTL = 30 * time.Minute
+const adminSessionTTL = 30 * 24 * time.Hour
 
 type adminServer struct {
 	player      *playerServer

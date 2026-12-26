@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -226,11 +227,17 @@ func ignoredFeedItemIDs(ctx context.Context, tx pgx.Tx, sourceID string) (map[st
 }
 
 // filterFeedItems keeps the items a source filter accepts, in feed order, so a
-// filtered poll still sees the newest wanted articles first.
+// filtered poll still sees the newest wanted articles first. Length rules read
+// the same plain text the content pipeline resolves: content falling back to
+// description, with markup removed.
 func filterFeedItems(items []*gofeed.Item, filter config.ItemFilter) []*gofeed.Item {
 	kept := make([]*gofeed.Item, 0, len(items))
 	for _, item := range items {
-		if filter.Accept(config.FilterItem{Title: item.Title}) {
+		body := item.Content
+		if strings.TrimSpace(body) == "" {
+			body = item.Description
+		}
+		if filter.Accept(config.FilterItem{Title: item.Title, Content: htmlToText(body)}) {
 			kept = append(kept, item)
 		}
 	}

@@ -12,7 +12,8 @@
 - **默认分类**：支持刚进入页面时自动跳转特定的分类
 - **首个分类显示**：首个分类可选择显示全部、稍后在听或收藏，与默认分类互不影响
 - **播放器**：标题跑马灯效果；支持抽屉隐藏
-- **文章过滤**：用白名单／黑名单按标题正则表达式筛选来源要处理的文章
+- **文章过滤**：用白名单／黑名单按标题正则表达式或正文长度筛选来源要处理的文章
+- **主题联网总结**：内容获取后可选调用 DeepSeek 联网检索主题资料，为脚本生成补充带参考链接的主题总结
 - **命令**：新增了一些删除和重试命令
 - **安卓客户端**：可打包成 APK，带通知栏与锁屏播放控制，息屏后仍能继续播放
 
@@ -161,7 +162,7 @@ python3 -c 'import base64, secrets; print(base64.b32encode(secrets.token_bytes(2
 
 在验证器中手动添加账户，填入同一密钥，选择基于时间的 **SHA-1、6 位数字、30 秒**。
 登录仅需输入动态码；这是 TOTP 单因素登录，并非密码加动态码的双因素认证。
-会话有效期为 30 分钟，Cookie 使用 HttpOnly、SameSite 和 HTTPS Secure 属性；
+会话有效期为 30 天，Cookie 使用 HttpOnly、SameSite 和 HTTPS Secure 属性；
 写操作校验来源及 CSRF token。每个密钥每分钟最多尝试 5 次，已成功使用的动态码不能
 再次登录，限流与防重放状态保存在 PostgreSQL 中并由多个实例共享。
 保持服务器时间同步；遗失验证器时，在服务器更换密钥并重启即可重新配置，也会让旧会话失效。
@@ -251,9 +252,12 @@ sources:
 ### 文章过滤
 
 来源可以从内容较多的 feed 里只挑出想听的文章。`filter` 下用 `whitelist` 或 `blacklist`
-二选一（同时使用会被配置校验拒绝），每条规则声明读哪个字段（目前只有 `type: title`）和对应
-的正则表达式。条目命中任意一条规则即算匹配，正则不加锚点，所以 `财新|独家` 会匹配标题里
-出现任意一个词的条目：`whitelist` 保留命中的条目，`blacklist` 丢弃命中的条目。
+二选一（同时使用会被配置校验拒绝），条目命中任意一条规则即算匹配：`whitelist` 保留命中的
+条目，`blacklist` 丢弃命中的条目。目前有两种规则类型：
+
+- `title`：`regex` 不加锚点地匹配标题，所以 `财新|独家` 会匹配标题里出现任意一个词的条目。
+- `length`：按正文（优先 item 的 `content`，为空时回退 `description`，去掉 HTML 标签）的
+  字符数比较，`min` 表示严格大于、`max` 表示不超过。
 
 ```yaml
 sources:
@@ -275,9 +279,44 @@ sources:
           regex: "人事观察"
 ```
 
+长度规则示例：
+
+```yaml
+sources:
+  - id: caixinwang
+    filter:
+      whitelist:
+        - type: length
+          min: 100
+          max: 5000
+```
+
 不配置 `filter`，或声明的列表里没有规则，来源会处理 feed 返回的全部条目。过滤在每轮上限
-`max_feed_items_per_run` 之前生效，因此额度只花在该来源想要的文章上；规则类型或正则写错、
-`whitelist` 与 `blacklist` 同时配置时，`check` 会直接报错。
+`max_feed_items_per_run` 之前生效，因此额度只花在该来源想要的文章上；规则类型、正则或长度
+边界写错、`whitelist` 与 `blacklist` 同时配置时，`check` 会直接报错。
+
+### 主题联网总结
+
+来源获取内容之后、生成脚本之前，rss-pod 可以让 DeepSeek 联网检索文章主题的相关资料，并把
+带参考链接的总结作为补充材料加入脚本提示词。支持 DeepSeek 服务端联网搜索的 LLM 服务需要设置
+`web_search: true`；该步骤默认开启，可在 `defaults.topic_research.enabled` 全局关闭，或在
+单个来源的 `topic_research.enabled` 下关闭。开启时，每个启用的来源至少要有一个生效的 LLM
+服务设置 `web_search: true`。检索结果按集保存并复用，脚本生成失败重试时不会重复搜索。
+
+```yaml
+services:
+  llm:
+    deepseek:
+      # ...
+      web_search: true
+defaults:
+  topic_research:
+    enabled: true
+sources:
+  - id: caixinwang
+    topic_research:
+      enabled: false
+```
 
 ### 来源标识
 

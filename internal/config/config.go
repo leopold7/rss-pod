@@ -12,6 +12,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf8"
 
 	"github.com/robfig/cron/v3"
 	"gopkg.in/yaml.v3"
@@ -272,6 +273,21 @@ type LLMService struct {
 	Model   string `yaml:"model"`
 	Proxy   string `yaml:"proxy"`
 	Timeout string `yaml:"timeout"`
+	// WebSearch marks an OpenAI-compatible DeepSeek service whose server-side
+	// web search tool may be used for topic research. Script generation keeps
+	// using the full LLM fallback list.
+	WebSearch bool `yaml:"web_search"`
+}
+
+// TopicResearchConfig controls the optional web-search topic summary stage
+// that runs between content resolution and script generation. Omitting Enabled
+// means enabled.
+type TopicResearchConfig struct {
+	Enabled *bool `yaml:"enabled" json:"enabled,omitempty"`
+}
+
+func (c TopicResearchConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 type TTSService struct {
@@ -299,12 +315,13 @@ type DialogueProfile struct {
 }
 
 type DefaultsConfig struct {
-	Schedule   ScheduleConfig   `yaml:"schedule"`
-	LLM        []string         `yaml:"llm"`
-	Generation GenerationConfig `yaml:"generation"`
-	Content    ContentConfig    `yaml:"content"`
-	Limits     LimitsConfig     `yaml:"limits"`
-	Podcast    PodcastConfig    `yaml:"podcast"`
+	Schedule      ScheduleConfig      `yaml:"schedule"`
+	LLM           []string            `yaml:"llm"`
+	Generation    GenerationConfig    `yaml:"generation"`
+	Content       ContentConfig       `yaml:"content"`
+	TopicResearch TopicResearchConfig `yaml:"topic_research" json:"topic_research,omitempty"`
+	Limits        LimitsConfig        `yaml:"limits"`
+	Podcast       PodcastConfig       `yaml:"podcast"`
 	// Tag is the badge every source shows beside its name unless it declares
 	// one of its own. Unset means no source shows a badge.
 	// Tag 是所有来源在名称旁显示的标识，来源自己声明 tag 时整块覆盖它；不配置表示
@@ -485,14 +502,15 @@ type SourceConfig struct {
 	// Order 决定该来源在播放器筛选中的位置，1 表示排在最前；不填写时按配置顺序
 	// 填补已排序条目留下的位置。order 重复或断档都不会报错，而是自动顺延到下一个
 	// 空位。
-	Order      *int              `yaml:"order" json:"order,omitempty"`
-	Feed       FeedConfig        `yaml:"feed" json:"feed"`
-	Schedule   ScheduleConfig    `yaml:"schedule" json:"schedule"`
-	Content    *ContentConfig    `yaml:"content" json:"content,omitempty"`
-	Generation *GenerationConfig `yaml:"generation" json:"generation,omitempty"`
-	LLM        []string          `yaml:"llm" json:"llm,omitempty"`
-	Limits     *LimitsConfig     `yaml:"limits" json:"limits,omitempty"`
-	Podcast    *PodcastConfig    `yaml:"podcast" json:"podcast,omitempty"`
+	Order         *int                 `yaml:"order" json:"order,omitempty"`
+	Feed          FeedConfig           `yaml:"feed" json:"feed"`
+	Schedule      ScheduleConfig       `yaml:"schedule" json:"schedule"`
+	Content       *ContentConfig       `yaml:"content" json:"content,omitempty"`
+	TopicResearch *TopicResearchConfig `yaml:"topic_research" json:"topic_research,omitempty"`
+	Generation    *GenerationConfig    `yaml:"generation" json:"generation,omitempty"`
+	LLM           []string             `yaml:"llm" json:"llm,omitempty"`
+	Limits        *LimitsConfig        `yaml:"limits" json:"limits,omitempty"`
+	Podcast       *PodcastConfig       `yaml:"podcast" json:"podcast,omitempty"`
 	// Filter picks the articles a source processes out of a feed that carries
 	// more: a whitelist keeps the matches and a blacklist drops them, and the
 	// two cannot be combined. An absent filter, or one whose list carries no
@@ -514,11 +532,14 @@ type FeedConfig struct {
 	URL string `yaml:"url" json:"url"`
 }
 
-// FilterRuleTypeTitle matches a rule against the title of a feed item. A new
-// rule type is added by extending FilterItem and the switch in
-// ItemFilter.matches, so a source keeps selecting its articles through one
-// configuration shape.
-const FilterRuleTypeTitle = "title"
+// Filter rule types. Title matches a regular expression against the item
+// title; length compares the rune count of the plain-text body against min
+// (exclusive) and max (inclusive). A new rule type extends FilterItem and
+// ItemFilter.matches.
+const (
+	FilterRuleTypeTitle  = "title"
+	FilterRuleTypeLength = "length"
+)
 
 // SourceFilterConfig selects the feed items a source processes. At most one of
 // Whitelist and Blacklist may carry rules, because the two lists answer the
@@ -536,17 +557,21 @@ type SourceFilterConfig struct {
 	Blacklist []FilterRuleConfig `yaml:"blacklist" json:"blacklist,omitempty"`
 }
 
-// FilterRuleConfig is one filter rule. Type selects the feed item field that
-// the regular expression runs against, and regex is matched unanchored, so the
-// pattern only has to appear somewhere inside that field.
+// FilterRuleConfig is one filter rule. Title rules use Regex, matched
+// unanchored against the title. Length rules compare the rune count of the
+// article body; min is exclusive and max is inclusive.
 type FilterRuleConfig struct {
 	Type  string `yaml:"type" json:"type"`
-	Regex string `yaml:"regex" json:"regex"`
+	Regex string `yaml:"regex,omitempty" json:"regex,omitempty"`
+	Min   *int   `yaml:"min,omitempty" json:"min,omitempty"`
+	Max   *int   `yaml:"max,omitempty" json:"max,omitempty"`
 }
 
-// FilterItem carries the feed item fields that filter rules can read.
+// FilterItem carries the feed item fields that filter rules can read. Content
+// is the markup-free body text, falling back to the description when needed.
 type FilterItem struct {
-	Title string
+	Title   string
+	Content string
 }
 
 // ItemFilter is a compiled SourceFilterConfig. Its zero value accepts every
@@ -561,12 +586,16 @@ type ItemFilter struct {
 type compiledFilterRule struct {
 	ruleType string
 	regex    *regexp.Regexp
+	min      int
+	max      int
+	hasMin   bool
+	hasMax   bool
 }
 
-// Compile resolves the configured rules, including their regular expressions,
-// so matching an item stays a plain regular expression call. A nil config, and
-// a config whose lists carry no rules, compile into the zero filter, which
-// accepts everything.
+// Compile resolves the configured rules, including their regular expressions
+// and length bounds, so matching an item stays a plain comparison. A nil
+// config, and a config whose lists carry no rules, compile into the zero
+// filter, which accepts everything.
 func (c *SourceFilterConfig) Compile() (ItemFilter, error) {
 	if c == nil {
 		return ItemFilter{}, nil
@@ -588,18 +617,45 @@ func (c *SourceFilterConfig) Compile() (ItemFilter, error) {
 	rules := make([]compiledFilterRule, 0, len(list))
 	for i, rule := range list {
 		ruleType := strings.ToLower(strings.TrimSpace(rule.Type))
-		if ruleType != FilterRuleTypeTitle {
-			return ItemFilter{}, fmt.Errorf("%s[%d].type must be %q, got %q", name, i, FilterRuleTypeTitle, rule.Type)
+		if ruleType != FilterRuleTypeTitle && ruleType != FilterRuleTypeLength {
+			return ItemFilter{}, fmt.Errorf("%s[%d].type must be %q or %q, got %q", name, i, FilterRuleTypeTitle, FilterRuleTypeLength, rule.Type)
 		}
-		pattern := strings.TrimSpace(rule.Regex)
-		if pattern == "" {
-			return ItemFilter{}, fmt.Errorf("%s[%d].regex must not be empty", name, i)
+		compiled := compiledFilterRule{ruleType: ruleType}
+		switch ruleType {
+		case FilterRuleTypeTitle:
+			if rule.Min != nil || rule.Max != nil {
+				return ItemFilter{}, fmt.Errorf("%s[%d].min and max are supported only by %q rules", name, i, FilterRuleTypeLength)
+			}
+			pattern := strings.TrimSpace(rule.Regex)
+			if pattern == "" {
+				return ItemFilter{}, fmt.Errorf("%s[%d].regex must not be empty", name, i)
+			}
+			regex, err := regexp.Compile(pattern)
+			if err != nil {
+				return ItemFilter{}, fmt.Errorf("%s[%d].regex: %w", name, i, err)
+			}
+			compiled.regex = regex
+		case FilterRuleTypeLength:
+			if strings.TrimSpace(rule.Regex) != "" {
+				return ItemFilter{}, fmt.Errorf("%s[%d].regex is supported only by %q rules", name, i, FilterRuleTypeTitle)
+			}
+			if rule.Min == nil && rule.Max == nil {
+				return ItemFilter{}, fmt.Errorf("%s[%d] must set min or max", name, i)
+			}
+			if rule.Min != nil {
+				if *rule.Min < 0 {
+					return ItemFilter{}, fmt.Errorf("%s[%d].min must not be negative", name, i)
+				}
+				compiled.min, compiled.hasMin = *rule.Min, true
+			}
+			if rule.Max != nil {
+				if *rule.Max < 0 {
+					return ItemFilter{}, fmt.Errorf("%s[%d].max must not be negative", name, i)
+				}
+				compiled.max, compiled.hasMax = *rule.Max, true
+			}
 		}
-		compiled, err := regexp.Compile(pattern)
-		if err != nil {
-			return ItemFilter{}, fmt.Errorf("%s[%d].regex: %w", name, i, err)
-		}
-		rules = append(rules, compiledFilterRule{ruleType: ruleType, regex: compiled})
+		rules = append(rules, compiled)
 	}
 	return ItemFilter{whitelist: whitelist, rules: rules}, nil
 }
@@ -624,6 +680,15 @@ func (f ItemFilter) matches(item FilterItem) bool {
 			if rule.regex.MatchString(item.Title) {
 				return true
 			}
+		case FilterRuleTypeLength:
+			length := utf8.RuneCountInString(item.Content)
+			if rule.hasMin && length <= rule.min {
+				continue
+			}
+			if rule.hasMax && length > rule.max {
+				continue
+			}
+			return true
 		}
 	}
 	return false
@@ -1042,6 +1107,9 @@ func (c *Config) Validate() error {
 		}
 		if _, err := source.Filter.Compile(); err != nil {
 			return fmt.Errorf("source %s filter: %w", source.ID, err)
+		}
+		if source.Enabled && c.TopicResearchEnabled(*source) && len(c.EffectiveWebSearchLLM(*source)) == 0 {
+			return fmt.Errorf("source %s enables topic_research but none of its llm services sets web_search: true", source.ID)
 		}
 		if err := c.validateTagRule("source "+source.ID+" tag", source.Tag); err != nil {
 			return err
@@ -1573,6 +1641,29 @@ func (c *Config) EffectiveLLM(source SourceConfig) []string {
 		return source.LLM
 	}
 	return c.Defaults.LLM
+}
+
+// TopicResearchEnabled reports whether the source runs the web-search topic
+// summary stage. A source-level value wins; otherwise the default applies, and
+// an omitted value means enabled.
+func (c *Config) TopicResearchEnabled(source SourceConfig) bool {
+	if source.TopicResearch != nil && source.TopicResearch.Enabled != nil {
+		return *source.TopicResearch.Enabled
+	}
+	return c.Defaults.TopicResearch.IsEnabled()
+}
+
+// EffectiveWebSearchLLM keeps the source's effective LLM fallback order but
+// drops services that are not marked as supporting server-side web search.
+func (c *Config) EffectiveWebSearchLLM(source SourceConfig) []string {
+	names := c.EffectiveLLM(source)
+	result := make([]string, 0, len(names))
+	for _, name := range names {
+		if service, ok := c.Services.LLM[name]; ok && service.WebSearch {
+			result = append(result, name)
+		}
+	}
+	return result
 }
 
 func (c *Config) EffectiveLimits(source SourceConfig) LimitsConfig {

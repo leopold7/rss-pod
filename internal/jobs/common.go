@@ -69,6 +69,15 @@ func (ResolveContentArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "content", MaxAttempts: 5}
 }
 
+type TopicResearchArgs struct {
+	EpisodeID string `json:"episode_id" river:"unique"`
+}
+
+func (TopicResearchArgs) Kind() string { return "research_topic" }
+func (TopicResearchArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "llm", MaxAttempts: 4}
+}
+
 type GenerateScriptArgs struct {
 	EpisodeID string `json:"episode_id" river:"unique"`
 }

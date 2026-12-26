@@ -422,12 +422,12 @@ const copy = {
 }[localeKey];
 
 const adminCopy = localeKey === "zh-CN" ? {
-  login: "管理员登录", code: "验证器动态码", hint: "输入验证器中的 6 位动态码，会话有效期 30 分钟。",
+  login: "管理员登录", code: "验证器动态码", hint: "输入验证器中的 6 位动态码，会话有效期 30 天。",
   logout: "退出管理", hide: "隐藏", restore: "恢复显示", hidden: "已隐藏",
   loginError: "动态码无效或已使用，请等待下一组动态码。", rateLimit: "尝试过于频繁，请等待一分钟。",
   expired: "会话已过期，请重新登录。", error: "操作失败，请稍后重试。",
 } : {
-  login: "Admin login", code: "Authenticator code", hint: "Enter your 6-digit code. Sessions last 30 minutes.",
+  login: "Admin login", code: "Authenticator code", hint: "Enter your 6-digit code. Sessions last 30 days.",
   logout: "Sign out", hide: "Hide", restore: "Restore", hidden: "Hidden",
   loginError: "Invalid or already used code. Wait for the next code.", rateLimit: "Too many attempts. Wait one minute.",
   expired: "Session expired. Please sign in again.", error: "Operation failed. Please try again.",

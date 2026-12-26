@@ -199,4 +199,15 @@ CREATE TABLE IF NOT EXISTS audio_segments (
     UNIQUE (episode_id, position)
 );
 
+-- Topic summary enriched with server-side web search before script generation.
+-- The row also marks the stage as finished, so retrying a failed script does
+-- not run the search again.
+CREATE TABLE IF NOT EXISTS episode_topic_research (
+    episode_id   uuid PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+    llm_service  text NOT NULL DEFAULT '',
+    sources      jsonb NOT NULL DEFAULT '[]'::jsonb,
+    content      text NOT NULL DEFAULT '',
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
 `

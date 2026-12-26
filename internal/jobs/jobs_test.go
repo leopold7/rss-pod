@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
 	"github.com/riverqueue/river"
@@ -82,6 +84,7 @@ func TestStageStatusMatchesWorkerStatuses(t *testing.T) {
 		want    string
 	}{
 		{jobKind: (ResolveContentArgs{}).Kind(), want: "resolving_content"},
+		{jobKind: (TopicResearchArgs{}).Kind(), want: "resolving_content"},
 		{jobKind: (GenerateScriptArgs{}).Kind(), want: "generating_script"},
 		{jobKind: (GenerateTTSArgs{}).Kind(), want: "generating_tts"},
 	} {
@@ -103,7 +106,7 @@ func TestPipelineJobsLeaveRiverUniquenessDisabled(t *testing.T) {
 	// window would silently swallow the next insertion, which is exactly what a
 	// resumed or manually started episode needs.
 	args := []pipelineJobArgs{
-		ResolveContentArgs{}, GenerateScriptArgs{}, GenerateTTSArgs{}, ComposeEpisodeArgs{},
+		ResolveContentArgs{}, TopicResearchArgs{}, GenerateScriptArgs{}, GenerateTTSArgs{}, ComposeEpisodeArgs{},
 	}
 	for _, value := range args {
 		unique := value.InsertOpts().UniqueOpts
@@ -1099,6 +1102,178 @@ func TestDecodeGeneratedScriptLeavesValidJSONUntouched(t *testing.T) {
 	}
 }
 
+func TestFilterFeedItemsByLength(t *testing.T) {
+	short := strings.Repeat("字", 40)
+	long := strings.Repeat("字", 120)
+	items := []*gofeed.Item{
+		{Title: "短描述", Description: "<p>" + short + "</p>"},
+		{Title: "长描述", Description: "<p>" + long + "</p>"},
+		{Title: "长正文", Description: short, Content: "<div><p>" + long + "</p></div>"},
+		{Title: "属性很长但正文短", Description: "<p>" + short + "</p>" + strings.Repeat(`<span class="`+strings.Repeat("x", 50)+`"></span>`, 100)},
+	}
+
+	min := 100
+	whitelist, err := (&config.SourceFilterConfig{Whitelist: []config.FilterRuleConfig{{Type: config.FilterRuleTypeLength, Min: &min}}}).Compile()
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	kept := filterFeedItems(items, whitelist)
+	if len(kept) != 2 || kept[0].Title != "长描述" || kept[1].Title != "长正文" {
+		t.Fatalf("filterFeedItems() with length whitelist = %#v", kept)
+	}
+
+	max := 100
+	blacklist, err := (&config.SourceFilterConfig{Blacklist: []config.FilterRuleConfig{{Type: config.FilterRuleTypeLength, Max: &max}}}).Compile()
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	kept = filterFeedItems(items, blacklist)
+	if len(kept) != 2 || kept[0].Title != "长描述" || kept[1].Title != "长正文" {
+		t.Fatalf("filterFeedItems() with length blacklist = %#v", kept)
+	}
+}
+
+func TestTopicResearchJobOptions(t *testing.T) {
+	if got := (TopicResearchArgs{}).Kind(); got != "research_topic" {
+		t.Fatalf("TopicResearchArgs.Kind() = %q", got)
+	}
+	opts := (TopicResearchArgs{}).InsertOpts()
+	if opts.Queue != "llm" || opts.MaxAttempts != 4 {
+		t.Fatalf("TopicResearchArgs.InsertOpts() = %#v", opts)
+	}
+}
+
+func TestNextRetryArgsIncludesTopicResearch(t *testing.T) {
+	tests := []struct {
+		name            string
+		documents       int
+		turns           int
+		researchEnabled bool
+		hasResearch     bool
+		want            string
+	}{
+		{"no documents", 0, 0, true, false, "resolve_content"},
+		{"research pending", 1, 0, true, false, "research_topic"},
+		{"research done", 1, 0, true, true, "generate_script"},
+		{"research disabled", 1, 0, false, false, "generate_script"},
+		{"script exists", 1, 2, true, false, "generate_tts"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := nextRetryArgs("episode-id", tc.documents, tc.turns, tc.researchEnabled, tc.hasResearch)
+			if got := args.Kind(); got != tc.want {
+				t.Fatalf("nextRetryArgs() kind = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTopicResearchHelpers(t *testing.T) {
+	annotations := []researchAnnotation{
+		{URLCitation: struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}{URL: "https://example.com/a", Title: "来源 A"}},
+		{URLCitation: struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}{URL: "https://example.com/a", Title: "重复"}},
+		{URLCitation: struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}{URL: "https://example.com/b"}},
+		{URLCitation: struct {
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		}{Title: "缺少链接"}},
+	}
+	sources := collectResearchSources(annotations)
+	if len(sources) != 2 || sources[0].URL != "https://example.com/a" || sources[0].Title != "来源 A" || sources[1].Title != "https://example.com/b" {
+		t.Fatalf("collectResearchSources() = %#v", sources)
+	}
+	withRefs := appendResearchReferences("总结正文", sources)
+	if !strings.Contains(withRefs, "## 参考链接") || !strings.Contains(withRefs, "[来源 A](https://example.com/a)") {
+		t.Fatalf("appendResearchReferences() = %q", withRefs)
+	}
+	single := []topicResearchSource{{Title: "A", URL: "https://example.com/a"}}
+	if got := appendResearchReferences("正文 https://example.com/a", single); got != "正文 https://example.com/a" {
+		t.Fatalf("appendResearchReferences() duplicated an existing link: %q", got)
+	}
+	limited := limitRunes(strings.Repeat("字", 20), 10)
+	if got := utf8.RuneCountInString(limited); got != 10 {
+		t.Fatalf("limitRunes() rune count = %d, want 10 (%q)", got, limited)
+	}
+	excerpt := buildTopicResearchExcerpt("文章", "https://example.com/item", []llmDocument{{Title: "小节", Content: strings.Repeat("字", topicResearchExcerptRunes+500)}})
+	if utf8.RuneCountInString(excerpt) > topicResearchExcerptRunes {
+		t.Fatalf("buildTopicResearchExcerpt() rune count = %d, want <= %d", utf8.RuneCountInString(excerpt), topicResearchExcerptRunes)
+	}
+	if !strings.Contains(excerpt, "标题：文章") || !strings.Contains(excerpt, "来源：https://example.com/item") {
+		t.Fatalf("buildTopicResearchExcerpt() = %q", excerpt)
+	}
+}
+
+func TestRenderDocumentsWithResearch(t *testing.T) {
+	documents := []llmDocument{{Position: 0, Title: "原文", Content: "原文内容"}}
+	got, stats := renderDocumentsWithResearch("搜索总结", documents)
+	if !strings.Contains(got, "主题补充资料") || !strings.Contains(got, "搜索总结") || !strings.Contains(got, "原文内容") {
+		t.Fatalf("renderDocumentsWithResearch() = %q", got)
+	}
+	if strings.Index(got, "搜索总结") > strings.Index(got, "原文内容") {
+		t.Fatalf("research should come before documents: %q", got)
+	}
+	if stats.IncludedDocuments != 1 || stats.Truncated {
+		t.Fatalf("renderDocumentsWithResearch() stats = %#v", stats)
+	}
+	fallback, _ := renderDocumentsWithResearch("   ", documents)
+	if strings.Contains(fallback, "主题补充资料") {
+		t.Fatalf("empty research should use plain rendering: %q", fallback)
+	}
+}
+
+func TestCallTopicResearchLLM(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Errorf("request path = %q", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
+			t.Errorf("Authorization = %q", got)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		if err := json.Unmarshal(body, &requestBody); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"总结正文","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/a","title":"来源 A"}}],"server_tool_calls":[{"id":"call-1"}]}}]}`))
+	}))
+	defer server.Close()
+	service := config.LLMService{BaseURL: server.URL, APIKey: "secret", Model: "deepseek-flash", Timeout: "5s"}
+	result, retryable, err := callTopicResearchLLM(context.Background(), service, "节选")
+	if err != nil || retryable {
+		t.Fatalf("callTopicResearchLLM() error = %v, retryable = %v", err, retryable)
+	}
+	if result.FinishReason != "stop" || result.SearchCalls != 1 || len(result.Sources) != 1 {
+		t.Fatalf("callTopicResearchLLM() result = %#v", result)
+	}
+	if !strings.Contains(result.Content, "总结正文") || !strings.Contains(result.Content, "https://example.com/a") {
+		t.Fatalf("callTopicResearchLLM() content = %q", result.Content)
+	}
+	tools, _ := requestBody["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("request tools = %#v", requestBody["tools"])
+	}
+	tool, _ := tools[0].(map[string]any)
+	if tool["type"] != "deepseek_web_search" {
+		t.Fatalf("request tool = %#v", tool)
+	}
+	thinking, _ := requestBody["thinking"].(map[string]any)
+	if thinking["type"] != "disabled" {
+		t.Fatalf("request thinking = %#v", requestBody["thinking"])
+	}
+}
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

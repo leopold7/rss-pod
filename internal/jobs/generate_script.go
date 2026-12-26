@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -69,6 +70,10 @@ func (w *GenerateScriptWorker) generate(ctx context.Context, episodeID string) e
 	if err != nil {
 		return err
 	}
+	research, err := w.loadTopicResearch(ctx, episodeID)
+	if err != nil {
+		return err
+	}
 	generation := w.Config.EffectiveGeneration(source)
 	speakers, err := w.loadSpeakers(ctx, episodeID)
 	if err != nil {
@@ -78,7 +83,14 @@ func (w *GenerateScriptWorker) generate(ctx context.Context, episodeID string) e
 	if err != nil {
 		return permanent("render prompt: %v", err)
 	}
-	userPrompt, promptStats := renderDocuments(documents)
+	userPrompt, promptStats := renderDocumentsWithResearch(research, documents)
+	if research != "" {
+		slog.InfoContext(ctx, "topic research included in script prompt",
+			"episode_id", episodeID,
+			"source_id", sourceID,
+			"summary_runes", utf8.RuneCountInString(research),
+		)
+	}
 	if promptStats.Truncated {
 		slog.WarnContext(ctx, "truncated documents for LLM prompt",
 			"episode_id", episodeID,
@@ -187,7 +199,11 @@ func (w *GenerateScriptWorker) loadSpeakers(ctx context.Context, episodeID strin
 }
 
 func (w *GenerateScriptWorker) loadDocuments(ctx context.Context, episodeID string) ([]llmDocument, error) {
-	rows, err := w.Pool.Query(ctx, `
+	return loadEpisodeDocuments(ctx, w.Pool, episodeID)
+}
+
+func loadEpisodeDocuments(ctx context.Context, pool *pgxpool.Pool, episodeID string) ([]llmDocument, error) {
+	rows, err := pool.Query(ctx, `
 		SELECT position, title, source_url, content
 		FROM documents WHERE episode_id = $1 ORDER BY position
 	`, episodeID)
@@ -210,6 +226,20 @@ func (w *GenerateScriptWorker) loadDocuments(ctx context.Context, episodeID stri
 		return nil, permanent("episode has no documents")
 	}
 	return documents, nil
+}
+
+func (w *GenerateScriptWorker) loadTopicResearch(ctx context.Context, episodeID string) (string, error) {
+	var content string
+	err := w.Pool.QueryRow(ctx, `
+		SELECT content FROM episode_topic_research WHERE episode_id = $1
+	`, episodeID).Scan(&content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load topic research: %w", err)
+	}
+	return strings.TrimSpace(content), nil
 }
 
 func renderPrompt(path string, source config.SourceConfig, generation config.GenerationConfig, speakers []config.SpeakerConfig) (string, error) {
@@ -256,6 +286,59 @@ func renderDocuments(documents []llmDocument) (string, renderDocumentsStats) {
 		stats.InputRunes += utf8.RuneCountInString(header) + utf8.RuneCountInString(document.Content)
 	}
 	writtenRunes := 0
+	for _, document := range documents {
+		remaining := maxRunes - writtenRunes
+		if remaining <= 0 {
+			stats.Truncated = true
+			break
+		}
+		stats.IncludedDocuments++
+		header := renderDocumentHeader(document)
+		written, truncated := writeRunes(&builder, header, remaining)
+		writtenRunes += written
+		if truncated {
+			stats.Truncated = true
+			break
+		}
+		written, truncated = writeRunes(&builder, document.Content, maxRunes-writtenRunes)
+		writtenRunes += written
+		if truncated {
+			stats.Truncated = true
+			break
+		}
+	}
+	return strings.TrimSpace(builder.String()), stats
+}
+
+func renderDocumentsWithResearch(research string, documents []llmDocument) (string, renderDocumentsStats) {
+	research = strings.TrimSpace(research)
+	if research == "" {
+		return renderDocuments(documents)
+	}
+	const maxRunes = 120_000
+	const researchHeader = "\n\n## 主题补充资料（网络搜索总结）\n\n"
+	var builder strings.Builder
+	stats := renderDocumentsStats{
+		LimitRunes: maxRunes,
+		InputRunes: utf8.RuneCountInString(researchHeader) + utf8.RuneCountInString(research),
+	}
+	for _, document := range documents {
+		header := renderDocumentHeader(document)
+		stats.InputRunes += utf8.RuneCountInString(header) + utf8.RuneCountInString(document.Content)
+	}
+	writtenRunes := 0
+	written, truncated := writeRunes(&builder, researchHeader, maxRunes-writtenRunes)
+	writtenRunes += written
+	if truncated {
+		stats.Truncated = true
+		return strings.TrimSpace(builder.String()), stats
+	}
+	written, truncated = writeRunes(&builder, research, maxRunes-writtenRunes)
+	writtenRunes += written
+	if truncated {
+		stats.Truncated = true
+		return strings.TrimSpace(builder.String()), stats
+	}
 	for _, document := range documents {
 		remaining := maxRunes - writtenRunes
 		if remaining <= 0 {

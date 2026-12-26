@@ -65,7 +65,7 @@ func StartEpisodeLocked(
 		return enqueueEpisodeStage(ctx, tx, client, episodeID,
 			ResolveContentArgs{EpisodeID: episodeID.String()}, "resolving_content")
 	case "failed":
-		retried, err := RetryEpisodeLocked(ctx, tx, client, episodeID)
+		retried, err := RetryEpisodeLocked(ctx, tx, client, cfg, episodeID)
 		if err != nil {
 			return StartedEpisode{}, err
 		}
@@ -130,6 +130,8 @@ func stageStatus(jobKind string) string {
 		return "generating_script"
 	case GenerateTTSArgs{}.Kind():
 		return "generating_tts"
+	case TopicResearchArgs{}.Kind():
+		return "resolving_content"
 	default:
 		return "resolving_content"
 	}
