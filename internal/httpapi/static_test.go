@@ -61,7 +61,7 @@ func TestPlayerWebHandlerServesEnglishRoute(t *testing.T) {
 		if !strings.Contains(response.Body.String(), "Commute Podcasts") {
 			t.Fatalf("%s: embedded index does not contain the player title", path)
 		}
-		if !strings.Contains(response.Body.String(), `href="https://github.com/synrise25/rss-pod"`) {
+		if !strings.Contains(response.Body.String(), `href="https://github.com/leopold7/rss-pod"`) {
 			t.Fatalf("%s: embedded index does not contain the GitHub repository link", path)
 		}
 		if language := response.Header().Get("Content-Language"); language != "en" {

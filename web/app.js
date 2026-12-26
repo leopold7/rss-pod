@@ -5483,7 +5483,7 @@ function demoEpisode(id, sourceID, title, originalPublishedAt, publishedAt = ori
     title,
     // The demo page has no feeds to open, so the article address points at the
     // project itself: it is there to show the entry rather than to be read.
-    original_url: `https://github.com/synrise25/rss-pod#${id}`,
+    original_url: `https://github.com/leopold7/rss-pod#${id}`,
     audio_url: state === "ready" ? DEMO_AUDIO : "",
     audio_duration_seconds: state === "ready" ? 30 : 0,
     published_at: publishedAt,
