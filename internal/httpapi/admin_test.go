@@ -183,7 +183,7 @@ func TestAdminSessionAndVisibilityIntegration(t *testing.T) {
 	rr := request("POST", "/api/v1/admin/login", loginBody, false)
 	assertStatus(rr, 200)
 	cookie = rr.Result().Cookies()[0]
-	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 1800 {
+	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != int(adminSessionTTL.Seconds()) {
 		t.Fatalf("unsafe session cookie: %#v", cookie)
 	}
 	var payload map[string]string
